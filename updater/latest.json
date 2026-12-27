@@ -1,11 +1,11 @@
 {
-  "version": "0.3.5",
-  "notes": "자동 백업과 되돌리기, 설정 내보내기·가져오기, 자동 실행 경로 자동 갱신, 사라진 항목 다시 확인",
-  "pub_date": "2026-11-08T14:00:45.648Z",
+  "version": "0.3.6",
+  "notes": "시작 직후 꺼지던 문제 수정, 설정 창을 연 동안 추가한 항목이 사라지던 문제 수정, 보안 강화, 키보드 조작과 실패 안내 개선",
+  "pub_date": "2026-12-27T07:59:00.240Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUMGk5R3gyOEFlK0RuY1JybEdmWWxrSDlRNUN3Tmk2MnRkYnl5UWZaRFBra0xGMGZpVytSRHIyQW5ZVy9XRVJSeE5xU0JWbjJwZGRLUGNHMDFaQjVBNjJ5bzN1L0FLSHdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0MTQ2NDM4CWZpbGU6RGVza0xhdW5jaGVyXzAuMy41X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuNQo3Q2lrM0R5S3lrTGZZcXhvdytDblNzMm5SQnl2emdBaEtNbXdjeWcxU3owb2R3UnRKRktpV3RBd29CS2EzYVZGOS9sL3hxOVJZN0w3bjQwek12NHRCQT09Cg==",
-      "url": "https://github.com/goguma613/desk-launcher/releases/download/v0.3.5/DeskLauncher_0.3.5_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUMGk5R3gyOEFlK0J2RnFWVEozMVQreVRKYTBWbWtjQWw5QzROZkUvdDNKb204eVRpYXMyc0lkRDVkd3pyeWJzdnA4d24wc2Z1cmd6UHgvQmRmY2tmU2FoajFUWGxUbEFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU4MzE0CWZpbGU6RGVza0xhdW5jaGVyXzAuMy42X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuNgp5aHJPTjI0MmJZT3BwSG9RQ3ZKTE9jcE5VeTB1MzM1eERtczNZZWdOZWdNTnhWK3lPN1VOSXJ5T1VCUlQyYkNpK2RRVEduWkRyS1NwbVVIOUZpempDQT09Cg==",
+      "url": "https://github.com/goguma613/desk-launcher/releases/download/v0.3.6/DeskLauncher_0.3.6_x64-setup.exe"
     }
   }
 }
