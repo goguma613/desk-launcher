@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   canonical,
   isPrivateHost,
+  linkName,
+  linksFromText,
   mergeStates,
   normalizeState,
   parseLink,
@@ -192,6 +194,39 @@ test("주소 다듬기", () => {
   for (const bad of ["", "   ", "ftp://a.com", "file:///C:/a.exe", "https://", "a b"]) {
     assert.equal(parseLink(bad), null, bad);
   }
+});
+
+test("붙여넣은 글에서 링크만 고른다", () => {
+  const urls = (t) => linksFromText(t).map((l) => l.url);
+  assert.deepEqual(urls(" https://a.com/x?y=1#z \r\n"), ["https://a.com/x?y=1#z"]);
+  assert.deepEqual(urls("www.naver.com"), ["https://www.naver.com"]);
+  assert.deepEqual(urls("https://a.com\r\n\r\nhttp://b.com"), ["https://a.com", "http://b.com"]);
+  for (const no of [
+    "",
+    "notepad.exe",
+    "회의.md",
+    "C:\\a.exe",
+    "javascript:alert(1)",
+    "file:///C:/a.exe",
+    "이거 봐 https://a.com",
+    "https://a.com\n메모",
+    "https://",
+    Array(21).fill("https://a.com").join("\n"),
+  ]) {
+    assert.deepEqual(urls(no), [], no);
+  }
+});
+
+test("링크 이름", () => {
+  const link = parseLink("https://a.com/x");
+  assert.equal(linkName("  유튜브 -\n  홈 ", link), "유튜브 - 홈");
+  for (const t of ["", undefined, " \n", "https://a.com/x", "http://a.com"]) {
+    assert.equal(linkName(t, link), "a.com");
+  }
+  assert.equal(linkName("은행\u202Emoc.live", link), "은행 moc.live");
+  const long = linkName("가😀".repeat(50), link);
+  assert.equal([...long].length, 60);
+  assert.ok(long.endsWith("…"));
 });
 
 test("내부 주소는 구글에 묻지 않는다", () => {

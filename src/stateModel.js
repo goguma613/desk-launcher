@@ -58,6 +58,38 @@ export function parseLink(input) {
   }
 }
 
+/** 한 번에 붙여 넣을 수 있는 링크 수. 넘치면 잘못 복사한 것으로 봅니다. */
+const MAX_PASTE = 20;
+
+/**
+ * 복사한 글에서 링크만. 줄마다 주소 하나씩이어야 하고, 다른 글이 섞여 있으면 []
+ * 직접 입력할 때와 달리 http(s):// 나 www. 로 시작해야 합니다. 안 그러면 복사해 둔
+ * 「notepad.exe」나 「회의.md」도 주소로 등록됩니다.
+ */
+export function linksFromText(input) {
+  const lines = String(input || "")
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length || lines.length > MAX_PASTE) return [];
+  const links = lines.map((l) =>
+    /\s/.test(l) || !(isWebUrl(l) || /^www\./i.test(l)) ? null : parseLink(l)
+  );
+  return links.every(Boolean) ? links : [];
+}
+
+/** 링크 항목의 이름. 페이지 제목이 없거나 주소 그대로면 사이트 이름을 씁니다. */
+export function linkName(title, link) {
+  const name = String(title || "")
+    // 줄바꿈 · 제어 문자 · 글자 방향을 뒤집는 문자는 이름을 속이는 데 쓰입니다.
+    .replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!name || name === link.url || isWebUrl(name)) return link.host;
+  const chars = [...name];
+  return chars.length > 60 ? chars.slice(0, 59).join("") + "…" : name;
+}
+
 /**
  * 집 · 회사 안에서만 쓰는 주소인지. 이런 이름은 구글 파비콘 서비스가 알 수도
  * 없고, 내부 서버 이름을 밖으로 알려 줄 이유도 없습니다.

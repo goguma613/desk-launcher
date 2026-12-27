@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -41,7 +40,7 @@ import {
   moveTab,
   MAX_TABS,
 } from "./store";
-import { isSaneOffset, kindOf } from "./stateModel";
+import { isSaneOffset, kindOf, linkName, linksFromText, parseLink } from "./stateModel";
 import { prefetch, clearLocal, pruneOrphans } from "./extractedIcons";
 import { findUpdateQuietly } from "./updater";
 
@@ -607,21 +606,55 @@ function onDropOnTab(tabId, item) {
   });
 }
 
+/** 항목을 넣고 결과를 알립니다. action은 넣은 것이 있을 때 붙일 버튼 */
+function addAndTell(infos, tabId, action = null) {
+  const added = addItems(infos, tabId);
+  const skipped = infos.length - added;
+  // 다른 탭에 넣었으면 그 탭을 보여줍니다. 안 그러면 들어갔는지 알 수 없습니다.
+  const elsewhere = tabId !== state.activeTabId;
+  if (elsewhere) state.activeTabId = tabId;
+  const where = elsewhere
+    ? `${state.tabs.find((t) => t.id === tabId)?.name || ""} 탭에 `
+    : "";
+  if (added && skipped) flash(`${where}${added}개 추가, ${skipped}개는 이미 있음`);
+  else if (added) flash(`${where}${added}개 추가했습니다`, action);
+  else flash("이미 등록된 항목입니다");
+}
+
+/**
+ * 웹 링크 등록. 하나만 넣었으면 그 자리에서 이름을 고칠 수 있게 합니다.
+ * 주소만 복사하면 제목을 알 수 없어 이름이 사이트 주소가 되기 때문입니다.
+ */
+function registerLinks(links, tabId = state.activeTabId) {
+  if (!links.length) return;
+  const infos = links.map((l) => ({ path: l.url, name: linkName(l.title, l), isDir: false }));
+  const find = () =>
+    state.tabs.find((t) => t.id === tabId)?.items.find((it) => it.path === infos[0].path);
+  addAndTell(
+    infos,
+    tabId,
+    infos.length === 1
+      ? { label: "이름 바꾸기", run: () => find() && startItemRename(find()) }
+      : null
+  );
+}
+
+/* Ctrl+V — 복사해 둔 주소를 지금 탭에 넣습니다. 붙여넣기 이벤트는 사용자가
+   직접 눌렀을 때만 오므로 클립보드를 읽는 권한이 따로 필요 없습니다. */
+function onPaste(e) {
+  if (overlay.value || isTextField(e.target)) return;
+  e.preventDefault();
+  const links = linksFromText(e.clipboardData?.getData("text/plain"));
+  if (links.length) registerLinks(links);
+  else if (e.clipboardData?.files.length) flash("파일은 끌어다 놓아 추가해 주세요");
+  else flash("복사한 내용이 웹 주소가 아닙니다");
+}
+
 async function registerPaths(paths, tabId = state.activeTabId) {
   if (!paths.length) return;
   try {
     const infos = await invoke("inspect_paths", { paths });
-    const added = addItems(infos, tabId);
-    const skipped = infos.length - added;
-    // 다른 탭에 넣었으면 그 탭을 보여줍니다. 안 그러면 들어갔는지 알 수 없습니다.
-    const elsewhere = tabId !== state.activeTabId;
-    if (elsewhere) state.activeTabId = tabId;
-    const where = elsewhere
-      ? `${state.tabs.find((t) => t.id === tabId)?.name || ""} 탭에 `
-      : "";
-    if (added && skipped) flash(`${where}${added}개 추가, ${skipped}개는 이미 있음`);
-    else if (added) flash(`${where}${added}개 추가했습니다`);
-    else flash("이미 등록된 항목입니다");
+    addAndTell(infos, tabId);
     prefetch(infos.map((i) => i.path));
     checkPaths();
   } catch (e) {
@@ -1305,8 +1338,9 @@ onMounted(async () => {
   }
 
   unlisteners.push(
-    await getCurrentWebview().onDragDropEvent(async (event) => {
-      const p = event.payload;
+    // Tauri의 onDragDropEvent는 파일만 알려 줍니다. 링크도 받으려고 직접 만든
+    // 드롭 대상(src-tauri/src/drop_target.rs)이 보내는 이벤트를 씁니다.
+    await listen("launcher://drag", async ({ payload: p }) => {
 
       if (p.type === "enter" || p.type === "over") {
         // 드롭 직후에도 over가 한 번 더 들어옵니다. 그대로 두면 방금 닫은
@@ -1328,6 +1362,11 @@ onMounted(async () => {
       const target = tabAt(p.position) || state.activeTabId;
       endDrop();
       if (overlay.value) return;
+      if (p.link) {
+        const link = parseLink(p.link.url);
+        if (link) registerLinks([{ ...link, title: p.link.title }], target);
+        return;
+      }
       await registerPaths(p.paths, target);
     })
   );
@@ -1420,6 +1459,7 @@ onMounted(async () => {
   recheckTimer = setInterval(recheckPaths, RECHECK_EVERY);
 
   window.addEventListener("keydown", onKeydown);
+  document.addEventListener("paste", onPaste);
   window.addEventListener("pointerdown", onPointerDownAnywhere, true);
   window.addEventListener("beforeunload", flushSave);
 });
@@ -1438,6 +1478,7 @@ onBeforeUnmount(() => {
     }
   });
   window.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("paste", onPaste);
   window.removeEventListener("pointerdown", onPointerDownAnywhere, true);
   window.removeEventListener("beforeunload", flushSave);
 });
@@ -1596,7 +1637,7 @@ watch(
       <span
         class="status"
         data-tauri-drag-region
-        title="끌어다 놓아 추가 · 우클릭으로 메뉴(빈 곳: 여러 개 지우기 등) · 끌어서 순서 변경 · 글자를 치면 검색"
+        title="끌어다 놓아 추가 · Ctrl+V로 복사한 주소 추가 · 우클릭으로 메뉴(빈 곳: 여러 개 지우기 등) · 끌어서 순서 변경 · 글자를 치면 검색"
       >
         <template v-if="filtering">{{ matches.length }}개 찾음</template>
         <template v-else-if="searching">이름을 입력하세요</template>
@@ -1607,7 +1648,7 @@ watch(
 
       <button
         class="foot-btn"
-        title="추가 — 파일 · 폴더 · 웹 링크 (창 위로 끌어다 놓아도 됩니다)"
+        title="추가 — 파일 · 폴더 · 웹 링크 (창 위로 끌어다 놓거나, 주소를 복사해 Ctrl+V)"
         @click="showAddMenu"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1631,7 +1672,7 @@ watch(
       </button>
     </footer>
 
-    <!-- 파일을 창 위로 가져왔을 때 -->
+    <!-- 파일이나 링크를 창 위로 가져왔을 때 -->
     <Transition name="fade">
       <div v-if="dropActive" class="drop" :style="dropInset">
         <div class="drop-inner">

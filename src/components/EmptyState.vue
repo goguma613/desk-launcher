@@ -25,7 +25,7 @@ const emit = defineEmits(["browse"]);
       <p class="line">
         <strong>{{ tabName }}</strong> 탭이 비어 있습니다
       </p>
-      <p class="sub">파일 · 폴더 · 프로그램을 끌어다 놓으세요</p>
+      <p class="sub">파일 · 폴더 · 웹 링크를 끌어다 놓으세요</p>
       <button class="browse" @click="emit('browse')">직접 찾아보기</button>
     </div>
   </div>

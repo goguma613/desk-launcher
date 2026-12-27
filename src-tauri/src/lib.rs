@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod drop_target;
 mod icon;
 
 use std::fs;
@@ -1410,7 +1412,10 @@ pub fn run() {
             build_tray(app)?;
 
             #[cfg(windows)]
-            display_watch::attach(app.handle());
+            {
+                display_watch::attach(app.handle());
+                drop_target::attach(app.handle());
+            }
 
             Ok(())
         })
