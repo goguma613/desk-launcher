@@ -1,11 +1,11 @@
 {
-  "version": "0.3.6",
-  "notes": "시작 직후 꺼지던 문제 수정, 설정 창을 연 동안 추가한 항목이 사라지던 문제 수정, 보안 강화, 키보드 조작과 실패 안내 개선",
-  "pub_date": "2026-12-27T07:59:00.240Z",
+  "version": "0.3.7",
+  "notes": "웹 링크 빠른 추가 — 주소를 복사해 Ctrl+V, 또는 브라우저에서 링크를 끌어다 놓기",
+  "pub_date": "2026-12-27T09:10:21.111Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUMGk5R3gyOEFlK0J2RnFWVEozMVQreVRKYTBWbWtjQWw5QzROZkUvdDNKb204eVRpYXMyc0lkRDVkd3pyeWJzdnA4d24wc2Z1cmd6UHgvQmRmY2tmU2FoajFUWGxUbEFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzU4MzE0CWZpbGU6RGVza0xhdW5jaGVyXzAuMy42X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuNgp5aHJPTjI0MmJZT3BwSG9RQ3ZKTE9jcE5VeTB1MzM1eERtczNZZWdOZWdNTnhWK3lPN1VOSXJ5T1VCUlQyYkNpK2RRVEduWkRyS1NwbVVIOUZpempDQT09Cg==",
-      "url": "https://github.com/goguma613/desk-launcher/releases/download/v0.3.6/DeskLauncher_0.3.6_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUMGk5R3gyOEFlK0xIZ0owWlRJT2pnV2RZVEdmKzlycWxRSlNNcHFlVUdiVjBEZkJKZG1uOVdPbW1ENnlEU21UVTNWSmxNUG5MbkIvYmR6UWZ3ZDFuTFVDQU5kaU02bGdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MzYyNjA3CWZpbGU6RGVza0xhdW5jaGVyXzAuMy43X3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuNwprdnFlTWFmdzRpS0E5NFNBQjJSWWhkWmNhOHF2Q3MxQnVpb2NmSGRDL3hWbWVjeDE1RnBpaFdoS2FsVlloOE5VNStTakUxYnRPVTVuY2RRTHRQS2JBZz09Cg==",
+      "url": "https://github.com/goguma613/desk-launcher/releases/download/v0.3.7/DeskLauncher_0.3.7_x64-setup.exe"
     }
   }
 }
