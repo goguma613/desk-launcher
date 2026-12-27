@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -29,9 +29,8 @@ import {
   hydrate,
   rehydrate,
   flushSave,
-  holdSync,
-  releaseSync,
   loadFailure,
+  saveError,
   activeTab,
   addItems,
   addTab,
@@ -40,9 +39,9 @@ import {
   moveItem,
   removeTab,
   moveTab,
-  isSaneOffset,
   MAX_TABS,
 } from "./store";
+import { isSaneOffset, kindOf } from "./stateModel";
 import { prefetch, clearLocal, pruneOrphans } from "./extractedIcons";
 import { findUpdateQuietly } from "./updater";
 
@@ -340,7 +339,8 @@ function flash(text, action = null) {
     () => {
       toast.value = { ...EMPTY_TOAST };
     },
-    action ? 6000 : 1800
+    // 오류 문구처럼 긴 것은 읽을 시간을 더 줍니다.
+    action ? 6000 : clamp(text.length * 90, 1800, 5000)
   );
 }
 
@@ -439,10 +439,16 @@ function applyOpacity() {
 
 async function applyShortcut() {
   // 단축키는 런처 창만 등록합니다. 설정 창까지 등록하면 충돌합니다.
+  const accel = state.settings.shortcut;
+  // 결과는 설정 창에도 알립니다. 거기서 바꾼 직후라 런처 쪽 알림은 놓치기 쉽습니다.
+  const report = (ok) =>
+    emitTo("settings", "launcher://shortcut-result", { accel, ok }).catch(() => {});
   try {
-    await invoke("set_shortcut", { accel: state.settings.shortcut });
+    await invoke("set_shortcut", { accel });
+    report(true);
   } catch (e) {
     console.error("단축키 등록 실패", e);
+    report(false);
     // 조용히 실패하면 "왜 단축키가 안 되지"만 남습니다.
     flash("단축키를 등록하지 못했습니다 — 다른 프로그램이 쓰는 중입니다", {
       label: "설정 열기",
@@ -510,8 +516,30 @@ function openItem(item, { admin = false } = {}) {
       lastLaunch = { id: "", at: 0 };
       // UAC 창에서 「아니요」를 누른 것. 사용자가 고른 것이니 알리지 않습니다.
       if (String(e) === "cancelled") return;
-      flash(`실행하지 못했습니다: ${e}`);
+      explainFailure(item, e);
     });
+}
+
+/** 실행 실패. 대상이 사라진 것이면 그 자리에서 새 위치를 고를 수 있게 합니다. */
+async function explainFailure(item, error) {
+  let gone = false;
+  if (item.kind !== "url") {
+    try {
+      const [info] = await invoke("inspect_paths", { paths: [item.path] });
+      gone = !info.exists;
+    } catch {
+      /* 확인 못 하면 받은 오류를 그대로 보여 줍니다 */
+    }
+  }
+  if (!gone) {
+    flash(`실행하지 못했습니다: ${error}`);
+    return;
+  }
+  checkPaths();
+  flash(`'${item.name}'을(를) 찾을 수 없습니다`, {
+    label: "새 위치 찾기",
+    run: () => relocateItem(item),
+  });
 }
 
 /** 파일 위치 열기. 우클릭 메뉴와 가운데 클릭이 같이 씁니다. 웹 링크는 그냥 엽니다. */
@@ -613,8 +641,8 @@ async function relocateItem(item) {
     if (!picked) return;
     const [info] = await invoke("inspect_paths", { paths: [picked] });
     item.path = info.path;
+    item.kind = kindOf(info.path, info.isDir);
     item.ext = info.ext;
-    if (info.isDir) item.kind = "folder";
     prefetch([info.path]);
     checkPaths();
     flash("경로를 바꿨습니다");
@@ -804,7 +832,6 @@ function startItemRename(item) {
   if (searching.value) closeSearch();
   editing.value = false;
   state.activeTabId = owner.id;
-  holdSync();
   renamingItemId.value = item.id;
 }
 
@@ -813,12 +840,10 @@ async function finishItemRename(item, value) {
   if (item && name && name !== item.name) item.name = name;
   renamingItemId.value = "";
   await flushSave();
-  await releaseSync();
 }
 
-async function cancelItemRename() {
+function cancelItemRename() {
   renamingItemId.value = "";
-  await releaseSync();
 }
 
 async function showTabMenu(t) {
@@ -849,7 +874,6 @@ async function showTabMenu(t) {
 function startTabRename(id) {
   if (searching.value) closeSearch();
   state.activeTabId = id;
-  holdSync();
   renamingTabId.value = id;
 }
 
@@ -859,12 +883,10 @@ async function finishTabRename(id, value) {
   if (t && name && name !== t.name) t.name = name;
   renamingTabId.value = "";
   await flushSave();
-  await releaseSync();
 }
 
-async function cancelTabRename() {
+function cancelTabRename() {
   renamingTabId.value = "";
-  await releaseSync();
 }
 
 /** 탭 삭제는 항목까지 같이 사라지므로 되돌릴 수 있게 합니다. */
@@ -1087,16 +1109,30 @@ watch(
   }
 );
 
+/** Tab 키로 포커스를 옮겨 둔 타일의 순번. 마우스로 누른 것은 치지 않습니다. */
+function focusedTileIndex() {
+  const el = document.activeElement;
+  if (!el?.matches?.(".tile:focus-visible")) return -1;
+  return [...document.querySelectorAll(".body .tile")].indexOf(el);
+}
+
+/** 키보드로 고른 항목의 순번. 없으면 -1 */
+function selectedIndex() {
+  return kbdIndex.value >= 0 ? kbdIndex.value : focusedTileIndex();
+}
+
 function moveFocus(delta) {
   const n = shown.value.length;
   if (!n) return;
-  const cur = kbdIndex.value;
+  const cur = selectedIndex();
   kbdIndex.value = cur < 0 ? 0 : clamp(cur + delta, 0, n - 1);
-  nextTick(() =>
-    document
-      .querySelector(".tile.kbd")
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" })
-  );
+  nextTick(() => {
+    const el = document.querySelector(".tile.kbd");
+    // 표시만 옮기고 포커스를 두고 오면, Enter가 전에 눌렀던 항목과 지금 고른
+    // 항목을 함께 실행합니다. 검색 중에는 입력칸이 포커스를 지켜야 합니다.
+    if (!searching.value) el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 }
 
 function isTextField(el) {
@@ -1122,7 +1158,7 @@ function onNavKey(e) {
 
   // 탐색기와 같은 손버릇: F2 이름 바꾸기, Delete 삭제(되돌리기 가능)
   if (!inField && (e.key === "F2" || e.key === "Delete")) {
-    const target = shown.value[kbdIndex.value] || hoveredItem.value;
+    const target = shown.value[selectedIndex()] || hoveredItem.value;
     if (!target) return false;
     e.preventDefault();
     if (e.key === "F2") startItemRename(target);
@@ -1143,6 +1179,8 @@ function onNavKey(e) {
     moveFocus(e.key === "ArrowRight" ? 1 : -1);
     return true;
   }
+  // 버튼에 포커스가 있으면 Enter는 그 버튼의 것입니다. 타일은 ItemGrid가 처리합니다.
+  if (e.target.closest?.("button, .tile") && (e.key === "Enter" || e.key === " ")) return false;
   if (e.key === "Enter" && shown.value[kbdIndex.value]) {
     e.preventDefault();
     openItem(shown.value[kbdIndex.value]);
@@ -1260,9 +1298,9 @@ onMounted(async () => {
   updateTimer = setInterval(pollUpdate, UPDATE_EVERY);
 
   if (loadFailure.value) {
-    flash("설정을 읽지 못해 기본값으로 시작했습니다", {
-      label: "원본 위치 열기",
-      run: () => invoke("open_config_dir"),
+    flash("설정을 읽지 못해 기본값으로 시작했습니다. 백업에서 되돌릴 수 있습니다", {
+      label: "설정 열기",
+      run: () => invoke("open_settings"),
     });
   }
 
@@ -1327,6 +1365,7 @@ onMounted(async () => {
     await listen("launcher://shown", () => {
       kbdIndex.value = -1;
       if (searching.value) closeSearch();
+      document.activeElement?.blur?.();
       window.focus();
     })
   );
@@ -1403,6 +1442,26 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", flushSave);
 });
 
+/* 저장이 안 되고 있으면 알려야 합니다. 모르고 쓰다가 재시작하면 그동안
+   바꾼 것이 전부 사라집니다. 다시 시도할 때마다 울리지 않도록 바뀔 때만. */
+watch(saveError, (now, was) => {
+  if (now && !was) flash(`설정을 저장하지 못했습니다: ${now}`, { label: "다시 시도", run: flushSave });
+  else if (!now && was) flash("설정을 저장했습니다");
+});
+
+/* 이름을 고치는 중인 항목 · 탭이 다른 창에서 지워지면 고치기도 끝냅니다.
+   남겨 두면 「고치는 중」으로 여겨 키보드가 계속 막힙니다. */
+watch(
+  () => [
+    !renamingItemId.value || state.tabs.some((t) => t.items.some((it) => it.id === renamingItemId.value)),
+    !renamingTabId.value || state.tabs.some((t) => t.id === renamingTabId.value),
+  ],
+  ([itemOk, tabOk]) => {
+    if (!itemOk) renamingItemId.value = "";
+    if (!tabOk) renamingTabId.value = "";
+  }
+);
+
 /* 이 창에서 바꿨든 설정 창에서 바꿨든 한 곳으로 모읍니다.
    applyChanged가 지문을 비교해 실제로 달라진 것만 적용합니다. */
 watch(
@@ -1460,7 +1519,7 @@ watch(
         @rename-cancel="cancelTabRename"
       />
 
-      <button class="head-btn" title="찾기 (Ctrl+F)" @click="openSearch">
+      <button class="head-btn" title="찾기 (Ctrl+F)" aria-label="찾기" @click="openSearch">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"
              v-html="UI_ICONS.search" />
@@ -1481,6 +1540,7 @@ watch(
         v-else
         class="head-btn"
         title="탭 추가"
+        aria-label="탭 추가"
         :disabled="state.tabs.length >= MAX_TABS"
         @click="onAddTab"
       >
@@ -1588,7 +1648,7 @@ watch(
 
     <!-- 알림 -->
     <Transition name="fade">
-      <div v-if="toast.text" class="toast" :style="toastStyle">
+      <div v-if="toast.text" class="toast" role="status" :style="toastStyle">
         <span class="toast-text">{{ toast.text }}</span>
         <button v-if="toast.label" class="toast-action" @click="runToastAction">
           {{ toast.label }}

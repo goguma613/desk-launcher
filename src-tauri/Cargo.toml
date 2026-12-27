@@ -46,4 +46,6 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+# 기본 기능 중 zip은 뺀다. 설치 파일을 .exe 그대로 배포하므로 쓰지 않고, 딸려 오는
+# zip 4.x에 압축 해제 취약점이 여럿 알려져 있다 (RUSTSEC-2026-0367 등).
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }

@@ -15,8 +15,7 @@ import {
   hydrate,
   rehydrate,
   flushSave,
-  holdSync,
-  releaseSync,
+  saveError,
   addTab,
   removeTab,
   moveTab,
@@ -25,6 +24,7 @@ import {
   replaceState,
   MAX_TABS,
 } from "./store";
+import { kindOf, normalizeState, parseLink } from "./stateModel";
 import { prefetch, refreshAll } from "./extractedIcons";
 import { getVersion } from "@tauri-apps/api/app";
 import { findUpdate } from "./updater";
@@ -89,6 +89,8 @@ const shortcutHint = computed(() =>
     ? "패널을 켜고 끕니다."
     : "맨 아래 깔린 패널을 앞으로 불러냅니다. 한 번 더 누르거나 다른 곳을 클릭하면 제자리로 돌아갑니다."
 );
+/** 등록하지 못한 단축키. 비어 있으면 문제없음 */
+const shortcutFailed = ref("");
 const itemCount = computed(() =>
   state.tabs.reduce((n, t) => n + t.items.length, 0)
 );
@@ -265,6 +267,34 @@ async function exportSettings() {
   }
 }
 
+/**
+ * 가져올 내용을 미리 알려 줍니다. 남에게 받은 파일이면 항목 이름과 실제로 실행되는
+ * 것이 다를 수 있습니다. 네트워크 경로는 아이콘을 뽑으려고 열어 보는 것만으로도
+ * 그 서버에 Windows 로그인 정보가 전해지므로, 적용하기 전에 물어야 합니다.
+ */
+function describeImport(parsed) {
+  const next = normalizeState(parsed);
+  const items = next.tabs.flatMap((t) => t.items);
+  const admin = items.filter((it) => it.kind === "app" && it.admin).length;
+  const servers = [
+    ...new Set(
+      items.map((it) => /^[\\/]{2}(?![?.][\\/])([^\\/]+)/.exec(it.path)?.[1]).filter(Boolean)
+    ),
+  ];
+  const notes = [];
+  if (admin) notes.push(`· 관리자 권한으로 실행하는 항목 ${admin}개`);
+  if (servers.length) {
+    const names = servers.slice(0, 3).join(", ") + (servers.length > 3 ? " 외" : "");
+    notes.push(`· 네트워크 서버에 연결하는 항목 (${names})`);
+  }
+  return {
+    tabs: `탭 ${next.tabs.length}개 · 항목 ${items.length}개`,
+    notes: notes.length
+      ? `\n\n이 파일에는 아래 항목이 들어 있습니다. 직접 내보낸 파일이 아니면 취소하세요.\n${notes.join("\n")}`
+      : "",
+  };
+}
+
 async function importSettings() {
   try {
     const path = await openDialog({
@@ -275,11 +305,9 @@ async function importSettings() {
     });
     if (!path) return;
     const raw = await invoke("read_import", { path });
-    const parsed = JSON.parse(raw);
-    const tabs = parsed.tabs.length;
-    const items = parsed.tabs.reduce((n, t) => n + (Array.isArray(t.items) ? t.items.length : 0), 0);
+    const { tabs, notes } = describeImport(JSON.parse(raw));
     const ok = await ask(
-      `탭 ${tabs}개 · 항목 ${items}개
+      `${tabs}${notes}
 
 지금 탭과 항목, 설정을 이 파일 내용으로 바꿀까요? 지금 상태는 백업에 남겨 둡니다.`,
       { title: "설정 가져오기", kind: "warning", okLabel: "바꾸기", cancelLabel: "취소" }
@@ -382,8 +410,6 @@ async function applyRequest(req) {
     }
     view.value = "item";
     openedByRequest = true;
-    // 고치는 동안 런처가 저장해도 덮어쓰지 않도록 (store.holdSync 참고)
-    holdSync();
     editMissing.value = false;
     const item = editItem.value;
     prefetch([item.path]);
@@ -417,10 +443,8 @@ async function applyRequest(req) {
 
 async function finishRequest() {
   const closeAfter = openedByRequest;
-  const wasEditing = view.value === "item";
   openedByRequest = false;
   await flushSave();
-  if (wasEditing) await releaseSync();
   editId.value = "";
   view.value = "main";
   if (closeAfter) invoke("close_settings");
@@ -456,8 +480,8 @@ async function onEditRelocate() {
     if (!picked) return;
     const [info] = await invoke("inspect_paths", { paths: [picked] });
     item.path = info.path;
+    item.kind = kindOf(info.path, info.isDir);
     item.ext = info.ext;
-    if (info.isDir) item.kind = "folder";
     editMissing.value = !info.exists;
     prefetch([info.path]);
   } catch (e) {
@@ -467,21 +491,17 @@ async function onEditRelocate() {
 
 async function addLinkFromSettings() {
   linkError.value = "";
-  let url = linkUrl.value.trim();
-  if (!url) {
+  if (!linkUrl.value.trim()) {
     linkError.value = "주소를 입력하세요";
     return;
   }
-  if (!/^https?:\/\//i.test(url)) url = "https://" + url;
-  let host = "";
-  try {
-    host = new URL(url).hostname;
-  } catch {
+  const link = parseLink(linkUrl.value);
+  if (!link) {
     linkError.value = "주소 형식이 올바르지 않습니다";
     return;
   }
   const added = addItems(
-    [{ path: url, name: linkName.value.trim() || host, isDir: false, ext: "" }],
+    [{ path: link.url, name: linkName.value.trim() || link.host, isDir: false }],
     linkTabId.value
   );
   if (!added) {
@@ -491,8 +511,7 @@ async function addLinkFromSettings() {
   await finishRequest();
 }
 
-async function close() {
-  if (view.value === "item") await releaseSync();
+function close() {
   openedByRequest = false;
   editId.value = "";
   flushSave().finally(() => invoke("close_settings"));
@@ -510,18 +529,6 @@ function quitLauncher() {
    --------------------------------------------------------------------------- */
 
 const unlisteners = [];
-
-/* 입력칸을 만지는 동안 다른 창이 저장하면, 반영하는 순간 타이핑하던 값이
-   되돌아갑니다. 포커스가 빠질 때까지 미룹니다. */
-function isField(el) {
-  return el && el.matches && el.matches("input, select, textarea");
-}
-function onFocusIn(e) {
-  if (isField(e.target)) holdSync();
-}
-function onFocusOut(e) {
-  if (isField(e.target)) releaseSync();
-}
 
 onMounted(async () => {
   // 창이 투명해서, 여기서 막히면 화면이 통째로 안 보입니다. 무슨 일이 있어도
@@ -570,10 +577,14 @@ onMounted(async () => {
     await listen("launcher://before-quit", () => flushSave())
   );
 
+  unlisteners.push(
+    await listen("launcher://shortcut-result", ({ payload }) => {
+      shortcutFailed.value = payload.ok ? "" : payload.accel;
+    })
+  );
+
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("beforeunload", flushSave);
-  window.addEventListener("focusin", onFocusIn);
-  window.addEventListener("focusout", onFocusOut);
 });
 
 function onKeydown(e) {
@@ -593,9 +604,22 @@ onBeforeUnmount(() => {
   });
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("beforeunload", flushSave);
-  window.removeEventListener("focusin", onFocusIn);
-  window.removeEventListener("focusout", onFocusOut);
 });
+
+/* 고치던 항목이 런처에서 지워지면 보여 줄 것이 없습니다. */
+watch(editItem, (now) => {
+  if (!now && view.value === "item") finishRequest();
+});
+
+watch(saveError, (e) => {
+  if (e) say(`저장하지 못했습니다: ${e}`, 5000);
+});
+
+/* 탭 이름을 비워 두면 원래 이름으로 돌립니다. */
+let tabNameBefore = "";
+function keepTabName(tab) {
+  if (!tab.name.trim()) tab.name = tabNameBefore || "탭";
+}
 
 watch(() => state.settings.theme, applyTheme);
 watch(() => state.settings.opacity, applyOpacity);
@@ -634,6 +658,7 @@ watch(() => state.settings.opacity, applyOpacity);
               v-for="p in PRESETS"
               :key="p.key"
               :class="{ on: state.settings.preset === p.key }"
+              :aria-pressed="state.settings.preset === p.key"
               @click="state.settings.preset = p.key"
             >
               <span class="shape" :data-shape="p.key" aria-hidden="true"><i></i></span>
@@ -648,12 +673,14 @@ watch(() => state.settings.opacity, applyOpacity);
           <div class="seg">
             <button
               :class="{ on: !state.settings.barFit }"
+              :aria-pressed="!state.settings.barFit"
               @click="state.settings.barFit = false"
             >
               화면 전체
             </button>
             <button
               :class="{ on: state.settings.barFit }"
+              :aria-pressed="state.settings.barFit"
               title="항목 수에 맞춘 폭으로 가운데에 놓습니다"
               @click="state.settings.barFit = true"
             >
@@ -669,6 +696,7 @@ watch(() => state.settings.opacity, applyOpacity);
               v-for="(m, i) in monitors"
               :key="m.name"
               :class="{ on: monitorOn(m) }"
+              :aria-pressed="monitorOn(m)"
               :title="m.primary ? '주 모니터 — 주 모니터가 바뀌면 따라갑니다' : ''"
               @click="pickMonitor(m)"
             >
@@ -685,6 +713,7 @@ watch(() => state.settings.opacity, applyOpacity);
               v-for="m in MODES"
               :key="m.key"
               :class="{ on: state.settings.mode === m.key }"
+              :aria-pressed="state.settings.mode === m.key"
               @click="state.settings.mode = m.key"
             >
               {{ m.label }}
@@ -709,7 +738,10 @@ watch(() => state.settings.opacity, applyOpacity);
       <section>
         <span class="field-label">전역 단축키</span>
         <ShortcutInput v-model="state.settings.shortcut" />
-        <p class="note">{{ shortcutHint }}</p>
+        <p v-if="shortcutFailed && shortcutFailed === state.settings.shortcut" class="err" role="alert">
+          {{ shortcutFailed }}은(는) 다른 프로그램이 쓰고 있어 등록하지 못했습니다. 다른 조합으로 바꿔 주세요.
+        </p>
+        <p v-else class="note">{{ shortcutHint }}</p>
       </section>
 
       <!-- 일반 -->
@@ -721,12 +753,14 @@ watch(() => state.settings.opacity, applyOpacity);
           <div class="seg">
             <button
               :class="{ on: state.settings.theme !== 'light' }"
+              :aria-pressed="state.settings.theme !== 'light'"
               @click="state.settings.theme = 'dark'"
             >
               다크
             </button>
             <button
               :class="{ on: state.settings.theme === 'light' }"
+              :aria-pressed="state.settings.theme === 'light'"
               @click="state.settings.theme = 'light'"
             >
               라이트
@@ -805,8 +839,11 @@ watch(() => state.settings.opacity, applyOpacity);
             v-model="tab.name"
             class="text-input"
             type="text"
-            maxlength="12"
+            maxlength="20"
             spellcheck="false"
+            :aria-label="`${i + 1}번째 탭 이름`"
+            @focus="tabNameBefore = tab.name"
+            @blur="keepTabName(tab)"
           />
 
           <span class="count">{{ tab.items.length }}개</span>
@@ -1356,11 +1393,6 @@ section {
   font-size: 10px;
   color: rgb(var(--text-faint));
 }
-select.text-input {
-  appearance: none;
-  cursor: pointer;
-}
-
 .note {
   margin: 0;
 }

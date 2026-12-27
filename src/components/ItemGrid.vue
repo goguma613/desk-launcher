@@ -249,11 +249,13 @@ function onTileEnter(e, item) {
   tipTimer = setTimeout(() => {
     const nameEl = el.querySelector(".name");
     const truncated = nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1;
+    const gone = props.missing.has(item.id);
     // 이름을 숨긴 상태에서는 항상 띄웁니다. 그때는 아이콘만 보이니까요.
-    if (!truncated && props.showNames) return;
+    // 흐려진 항목은 왜 흐린지 알려야 하므로 역시 띄웁니다.
+    if (!truncated && props.showNames && !gone) return;
 
     const r = el.getBoundingClientRect();
-    tip.text = item.name;
+    tip.text = gone ? `${item.name} — 대상을 찾을 수 없습니다` : item.name;
 
     // 하단 가로 바는 셀 위쪽 여유가 10px 남짓이라 위에 띄우면 창 밖으로
     // 나가 아예 안 보입니다. 자리가 없으면 아래로 뒤집습니다.
@@ -305,6 +307,7 @@ onBeforeUnmount(() => {
       class="tile"
       role="button"
       tabindex="0"
+      :aria-label="missing.has(item.id) ? `${item.name}, 대상을 찾을 수 없음` : item.name"
       :class="[
         dropSide(i),
         {
@@ -322,6 +325,7 @@ onBeforeUnmount(() => {
       @mousedown.middle.prevent
       @auxclick="onTileAux(item, $event)"
       @keydown.enter.self.prevent="onTileClick(item)"
+      @keydown.space.self.prevent="onTileClick(item)"
       @contextmenu.prevent="hideTip(); emit('menu', item, $event)"
     >
       <span class="icon-slot">
@@ -359,6 +363,7 @@ onBeforeUnmount(() => {
         role="button"
         tabindex="0"
         title="삭제"
+        :aria-label="`${item.name} 삭제`"
         @pointerdown.stop
         @click.stop="emit('remove', item)"
         @keydown.enter.stop.prevent="emit('remove', item)"

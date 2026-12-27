@@ -52,6 +52,22 @@ function normalize(code) {
   return CODE_MAP[code] || null;
 }
 
+/* 전역 단축키는 다른 모든 프로그램보다 먼저 키를 가로챕니다. Ctrl+C를 넣으면
+   어디서도 복사가 안 되고, Shift+A를 넣으면 대문자 A를 못 칩니다. */
+const TAKEN = /^(Ctrl\+[ACVXZYSFPNTWO]|Alt\+(Tab|F4|Escape)|Ctrl\+(Enter|Tab|Backspace|Delete|Left|Right|Up|Down|Home|End))$/;
+
+function conflict(mods, key) {
+  const fn = /^F\d+$/.test(key);
+  if (mods.length === 1 && mods[0] === "Shift" && !fn) {
+    return "Shift만으로는 글자 입력과 겹칩니다. Ctrl이나 Alt를 함께 눌러 주세요";
+  }
+  const combo = [...mods, key].join("+");
+  if (TAKEN.test(combo)) {
+    return `${combo}은(는) 다른 프로그램에서 늘 쓰는 키라 가로채면 불편합니다. 다른 조합을 눌러 주세요`;
+  }
+  return "";
+}
+
 function start() {
   capturing.value = true;
   hint.value = "누를 조합을 입력하세요";
@@ -84,6 +100,12 @@ function onKeydown(e) {
   }
   if (mods.length === 0 && !/^F\d+$/.test(key)) {
     hint.value = "Ctrl · Alt · Shift 중 하나는 함께 눌러야 합니다";
+    return;
+  }
+
+  const why = conflict(mods, key);
+  if (why) {
+    hint.value = why;
     return;
   }
 
@@ -122,7 +144,7 @@ function onKeydown(e) {
       끄기
     </button>
   </div>
-  <p v-if="hint" class="hint">{{ hint }}</p>
+  <p v-if="hint" class="hint" role="status">{{ hint }}</p>
 </template>
 
 <style scoped>

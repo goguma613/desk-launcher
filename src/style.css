@@ -97,7 +97,8 @@
   --text: 233 235 238;
   --text-item: 185 191 200;
   --text-dim: 142 149 160;
-  --text-faint: 110 118 131;
+  /* 시안은 110 118 131(3.9:1). 11px 안내 문구가 흐려 4.5:1을 넘게 밝혔습니다. */
+  --text-faint: 128 136 149;
 
   --accent: 224 164 88;
   /* accent-soft 바탕 위의 글자색. 라이트에서 액센트를 그대로 쓰면 3:1까지
@@ -204,6 +205,21 @@ select {
   font: inherit;
   color: inherit;
 }
+/* 체크박스 · 펼친 목록처럼 브라우저가 그리는 부분도 테마를 따르게 합니다.
+   :root에 걸면 투명해야 할 창 바탕까지 칠해질 수 있어 컨트롤에만 겁니다. */
+:root[data-theme="dark"] :is(input, select) {
+  color-scheme: dark;
+}
+
+/* Windows 설정에서 「애니메이션 효과」를 끈 사람에게는 움직임을 없앱니다 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
 
 /* 스크롤바 — 얇게 */
 ::-webkit-scrollbar {
@@ -272,6 +288,17 @@ select {
 }
 .text-input:focus {
   border-color: rgb(var(--accent) / 0.7);
+}
+
+/* 목록 상자. 화살표가 없으면 입력칸과 구분되지 않습니다 */
+select.text-input {
+  appearance: none;
+  cursor: pointer;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238e95a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 14px;
 }
 
 .btn {

@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { isWebUrl } from "./stateModel";
 
 /**
  * Windows에서 뽑아온 실제 아이콘 캐시.
@@ -13,10 +14,6 @@ const ICON_SIZE = 96;
 /** 경로 → data URL | null(추출 실패). 키가 없으면 「아직 모름」입니다. */
 const cache = reactive(new Map());
 const inflight = new Set();
-
-function isUrl(path) {
-  return /^https?:\/\//i.test(path);
-}
 
 /** data URL, 추출 실패면 null, 아직 시도 전이면 undefined */
 export function extracted(path) {
@@ -33,7 +30,7 @@ export function isResolved(path) {
  */
 export async function prefetch(paths) {
   const want = [...new Set(paths)].filter(
-    (p) => p && !isUrl(p) && !cache.has(p) && !inflight.has(p)
+    (p) => p && !isWebUrl(p) && !cache.has(p) && !inflight.has(p)
   );
   if (!want.length) return;
 
@@ -69,7 +66,7 @@ export async function refreshAll() {
 /** 등록된 항목에 쓰이지 않는 캐시 파일을 치웁니다. 시작할 때 한 번. */
 export function pruneOrphans(paths) {
   invoke("prune_icon_cache", {
-    paths: paths.filter((p) => p && !isUrl(p)),
+    paths: paths.filter((p) => p && !isWebUrl(p)),
     size: ICON_SIZE,
   }).catch((e) => console.error("캐시 정리 실패", e));
 }

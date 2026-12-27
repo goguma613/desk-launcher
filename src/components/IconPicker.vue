@@ -60,6 +60,8 @@ async function pickImage() {
         class="slot"
         :class="{ on: icon.type === 'builtin' && icon.value === key }"
         :title="def.label"
+        :aria-label="def.label"
+        :aria-pressed="icon.type === 'builtin' && icon.value === key"
         @click="emit('update', { type: 'builtin', value: key })"
       >
         <svg
@@ -118,10 +120,10 @@ async function pickImage() {
   font-weight: 700;
 }
 
-/* 폴백 8종 — 4열 두 줄 */
+/* 폴백 8종 — 한 줄. 설정 창 폭에 맞춰 늘리면 칸이 130px까지 커집니다 */
 .set {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(8, 44px);
   gap: var(--space-1);
 }
 

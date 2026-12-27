@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { BUILTIN_ICONS, guessIconKey } from "../icons";
 import { extracted, isResolved, userIcon } from "../extractedIcons";
+import { isPrivateHost } from "../stateModel";
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -11,31 +12,37 @@ const props = defineProps({
 
 /* 파비콘은 두 단계로 시도합니다.
    0) 사이트가 직접 제공하는 /favicon.ico
-   1) 구글 파비콘 서비스 (도메인 이름이 구글로 전달됩니다)
+   1) 구글 파비콘 서비스 (도메인 이름이 구글로 전달됩니다.
+      공유기 · 사내 서버처럼 안에서만 쓰는 주소는 묻지 않습니다)
    2) 둘 다 실패하면 폴백 세트의 웹링크 아이콘 */
 const faviconStage = ref(0);
+/** 파비콘이 실제로 도착했는지. 그 전에는 기본 링크 아이콘을 보여 줍니다.
+    응답 없는 서버는 실패로 끝나기까지 수십 초가 걸려 빈 바탕만 보였습니다. */
+const faviconLoaded = ref(false);
 watch(
   () => props.item.path,
   () => {
     faviconStage.value = 0;
+    faviconLoaded.value = false;
   }
 );
 
-const host = computed(() => {
-  if (props.item.kind !== "url") return "";
+const site = computed(() => {
+  if (props.item.kind !== "url") return null;
   try {
-    return new URL(props.item.path).hostname;
+    return new URL(props.item.path);
   } catch {
-    return "";
+    return null;
   }
 });
 
 const faviconSrc = computed(() => {
-  if (!host.value) return "";
-  if (faviconStage.value === 0) return `https://${host.value}/favicon.ico`;
-  if (faviconStage.value === 1) {
+  if (!site.value) return "";
+  const { origin, hostname } = site.value;
+  if (faviconStage.value === 0) return `${origin}/favicon.ico`;
+  if (faviconStage.value === 1 && !isPrivateHost(hostname)) {
     return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(
-      host.value
+      hostname
     )}&sz=64`;
   }
   return "";
@@ -67,7 +74,7 @@ const mode = computed(() => {
   }
   if (icon.type === "builtin" && BUILTIN_ICONS[icon.value]) return "builtin";
 
-  if (host.value) return faviconSrc.value ? "favicon" : "builtin";
+  if (site.value) return faviconSrc.value ? "favicon" : "builtin";
   if (realIcon.value) return "real";
 
   // 추출 결과를 아직 모르는 동안에는 빈 자리를 둡니다. 폴백을 먼저 그렸다가
@@ -78,7 +85,12 @@ const mode = computed(() => {
 });
 
 /** 실제 이미지(추출·파비콘·사용자 지정)는 박스 없이 그대로 얹습니다. */
-const boxed = computed(() => mode.value === "builtin" || mode.value === "letter");
+const boxed = computed(
+  () =>
+    mode.value === "builtin" ||
+    mode.value === "letter" ||
+    (mode.value === "favicon" && !faviconLoaded.value)
+);
 
 const builtinBody = computed(() => {
   const icon = props.item.icon || { type: "auto" };
@@ -101,18 +113,32 @@ const glyph = computed(() => Math.round(props.box * 0.55));
 <template>
   <span
     class="app-icon"
-    :class="{ boxed, plate: mode === 'favicon' }"
+    :class="{ boxed, plate: mode === 'favicon' && faviconLoaded }"
     :style="{ '--box': box + 'px', '--glyph': glyph + 'px' }"
   >
     <img v-if="mode === 'image'" class="shot" :src="custom" alt="" draggable="false" />
 
-    <img
-      v-else-if="mode === 'favicon'"
-      :src="faviconSrc"
-      alt=""
-      draggable="false"
-      @error="faviconStage += 1"
-    />
+    <template v-else-if="mode === 'favicon'">
+      <img
+        v-show="faviconLoaded"
+        :src="faviconSrc"
+        alt=""
+        referrerpolicy="no-referrer"
+        draggable="false"
+        @load="faviconLoaded = true"
+        @error="faviconStage += 1"
+      />
+      <svg
+        v-if="!faviconLoaded"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        v-html="BUILTIN_ICONS.link.body"
+      />
+    </template>
 
     <img v-else-if="mode === 'real'" :src="realIcon" alt="" draggable="false" />
 

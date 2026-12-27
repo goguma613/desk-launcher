@@ -6,6 +6,8 @@
  *   - F5 · Ctrl+R 새로 고침, Ctrl+P 인쇄, Ctrl+F · F3 페이지 찾기, Alt+← 뒤로
  * 새로 고침하면 런처가 처음부터 다시 뜨고, 나머지는 런처에 의미가 없습니다.
  *
+ *   - 파일이나 링크를 끌어다 놓으면 그 페이지로 넘어감 (설정 창)
+ *
  * 입력칸의 우클릭 메뉴(잘라내기 · 복사 · 붙여넣기)는 쓸모가 있어 그대로 둡니다.
  * 런처가 직접 띄우는 메뉴는 각 요소의 contextmenu 핸들러가 처리합니다.
  */
@@ -46,6 +48,12 @@ export function installWebviewGuard() {
     },
     true
   );
+
+  // 런처 창은 Tauri가 드롭을 받지만 설정 창은 웹뷰가 받습니다. 그대로 두면 놓은
+  // 파일이 설정 화면 자리에 열립니다.
+  for (const type of ["dragover", "drop"]) {
+    window.addEventListener(type, (e) => e.preventDefault());
+  }
 
   // 마우스 뒤로 · 앞으로 버튼
   window.addEventListener("mouseup", (e) => {

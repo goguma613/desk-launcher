@@ -1,8 +1,9 @@
 <script setup>
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import Sheet from "./Sheet.vue";
 import AppIcon from "./AppIcon.vue";
 import IconPicker from "./IconPicker.vue";
+import { parseLink } from "../stateModel";
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -23,6 +24,40 @@ onMounted(() => {
   nameInput.value?.select();
 });
 
+/* 이름을 비워 두면 원래 이름으로 돌립니다. */
+let nameBefore = props.item.name;
+function restoreBlankName() {
+  if (props.item.name.trim()) nameBefore = props.item.name;
+  else props.item.name = nameBefore;
+}
+
+/* 주소는 다 쓴 다음에 적용합니다. 글자마다 바로 넣으면 「naver.com」처럼 https://가
+   빠진 값이 저장돼 실행이 안 되고, 치는 도중의 주소마다 파비콘을 요청합니다. */
+const url = ref(props.item.path);
+const urlError = ref("");
+watch(
+  () => props.item.path,
+  (path) => (url.value = path)
+);
+
+function commitUrl() {
+  if (props.item.kind !== "url" || url.value === props.item.path) {
+    urlError.value = "";
+    return true;
+  }
+  const link = parseLink(url.value);
+  urlError.value = link ? "" : "주소 형식이 올바르지 않습니다";
+  if (!link) return false;
+  props.item.path = link.url;
+  url.value = link.url;
+  return true;
+}
+
+function done() {
+  restoreBlankName();
+  if (commitUrl()) emit("close");
+}
+
 function setIcon(icon) {
   props.item.icon = icon;
 }
@@ -33,7 +68,7 @@ function setIcon(icon) {
     <div class="preview">
       <AppIcon :item="item" :box="40" />
       <!-- 경로는 앞을 잘라야 쓸모가 있습니다. 뒤쪽이 정보라서요. -->
-      <p class="path" :title="item.path" dir="rtl">{{ item.path }}</p>
+      <p class="path" :title="item.path" dir="rtl"><bdi dir="ltr">{{ item.path }}</bdi></p>
     </div>
 
     <div v-if="missing" class="gone-note">
@@ -51,6 +86,8 @@ function setIcon(icon) {
         type="text"
         maxlength="60"
         spellcheck="false"
+        @blur="restoreBlankName"
+        @keydown.enter="done"
       />
     </section>
 
@@ -58,11 +95,16 @@ function setIcon(icon) {
       <label class="field-label" for="item-url">주소</label>
       <input
         id="item-url"
-        v-model="item.path"
+        v-model="url"
         class="text-input"
         type="text"
         spellcheck="false"
+        :aria-invalid="!!urlError"
+        aria-describedby="item-url-error"
+        @blur="commitUrl"
+        @keydown.enter="done"
       />
+      <p v-if="urlError" id="item-url-error" class="err" role="alert">{{ urlError }}</p>
     </section>
 
     <section>
@@ -96,7 +138,7 @@ function setIcon(icon) {
       </template>
       <template v-else>
         <button class="btn danger" @click="confirming = true">삭제</button>
-        <button class="btn primary" @click="emit('close')">완료</button>
+        <button class="btn primary" @click="done">완료</button>
       </template>
     </template>
   </Sheet>
@@ -112,7 +154,8 @@ function setIcon(icon) {
   background: rgb(var(--tile) / var(--surface-alpha));
 }
 
-/* dir="rtl" + ellipsis 로 앞 말줄임을 만듭니다 */
+/* dir="rtl" + ellipsis 로 앞 말줄임을 만듭니다. 안쪽 bdi가 없으면 주소 끝의
+   「/」가 맨 앞으로 가서 보입니다. */
 .path {
   flex: 1 1 auto;
   min-width: 0;
@@ -169,8 +212,10 @@ section {
   color: rgb(var(--text-faint));
 }
 
-select.text-input {
-  appearance: none;
-  cursor: pointer;
+.err {
+  margin: var(--space-2) 0 0;
+  font-size: var(--fs-caption);
+  color: rgb(var(--danger));
 }
+
 </style>

@@ -70,11 +70,43 @@ fn prune_stale(dir: &Path, stem: &str, keep: &Path) {
     }
 }
 
-pub fn to_data_url(png_bytes: &[u8]) -> String {
+/// 내용으로 이미지 형식을 알아낸다. 이미지가 아니면 None.
+///
+/// 사용자 아이콘은 원본을 그대로 저장하기도 해서 이름이 `.png`여도 내용은 svg나
+/// ico일 수 있다. svg는 형식을 정확히 알려 주지 않으면 웹뷰가 그리지 않는다.
+pub fn image_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if b.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if b.starts_with(b"GIF8") {
+        return Some("image/gif");
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    if b.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    if b.starts_with(&[0, 0, 1, 0]) {
+        return Some("image/x-icon");
+    }
+    let head = String::from_utf8_lossy(&b[..b.len().min(1024)]);
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    if head.starts_with('<') && head.contains("<svg") {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
+pub fn to_data_url(bytes: &[u8]) -> String {
     use base64::Engine;
     format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png_bytes)
+        "data:{};base64,{}",
+        image_mime(bytes).unwrap_or("image/png"),
+        base64::engine::general_purpose::STANDARD.encode(bytes)
     )
 }
 
@@ -87,7 +119,7 @@ pub fn prune_orphans(dir: &Path, keep_paths: &[String], size: u32) {
 
     let keep: HashSet<String> = keep_paths
         .iter()
-        .filter(|p| !p.starts_with("http://") && !p.starts_with("https://"))
+        .filter(|p| !crate::is_url(p))
         .map(|p| format!("{:016x}-{}", fnv1a(p), size))
         .collect();
 
@@ -124,12 +156,17 @@ pub fn store_user_icon(user_dir: &Path, src: &str) -> Result<String, String> {
 
     // 셸 썸네일로 뽑으면 jpg·webp도 되고 크기도 알아서 줄어듭니다.
     // 실패하면 원본을 그대로 씁니다(이미 PNG인 경우 등).
-    let bytes = match extract_png(src, 256) {
+    // 썸네일만 받는다. 없을 때 파일 종류 아이콘으로 대신하게 두면, svg를 골랐는데
+    // 그림 대신 브라우저 아이콘이 저장된다.
+    let bytes = match extract_png(src, 256, true) {
         Ok(b) => b,
         Err(_) => {
             let raw = fs::read(src).map_err(|e| e.to_string())?;
             if raw.len() > MAX_USER_ICON_BYTES {
                 return Err("이미지가 너무 큽니다. 2MB 이하 파일을 골라 주세요".into());
+            }
+            if image_mime(&raw).is_none() {
+                return Err("이미지 파일이 아니거나 지원하지 않는 형식입니다".into());
             }
             raw
         }
@@ -140,11 +177,11 @@ pub fn store_user_icon(user_dir: &Path, src: &str) -> Result<String, String> {
     Ok(name)
 }
 
-const MAX_USER_ICON_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_USER_ICON_BYTES: usize = 2 * 1024 * 1024;
 
 /// 경로 하나의 아이콘을 data URL로. 캐시를 먼저 보고 없으면 추출합니다.
 pub fn icon_data_url(cache_dir: &Path, path: &str, size: u32) -> Option<String> {
-    if path.starts_with("http://") || path.starts_with("https://") {
+    if crate::is_url(path) || !Path::new(path).is_absolute() {
         return None; // 웹링크는 파비콘 담당
     }
 
@@ -153,7 +190,7 @@ pub fn icon_data_url(cache_dir: &Path, path: &str, size: u32) -> Option<String> 
         return Some(to_data_url(&bytes));
     }
 
-    let bytes = extract_png(path, size).ok()?;
+    let bytes = extract_png(path, size, false).ok()?;
     if fs::create_dir_all(cache_dir).is_ok() && fs::write(&file, &bytes).is_ok() {
         prune_stale(cache_dir, &stem, &file);
     }
@@ -164,15 +201,16 @@ pub fn icon_data_url(cache_dir: &Path, path: &str, size: u32) -> Option<String> 
 // 추출 본체
 // ---------------------------------------------------------------------------
 
+/// `thumbnail_only`면 내용 미리보기가 없을 때 파일 종류 아이콘으로 대신하지 않고 실패한다.
 #[cfg(windows)]
-pub fn extract_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
+pub fn extract_png(path: &str, size: u32, thumbnail_only: bool) -> Result<Vec<u8>, String> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
-        SIIGBF_RESIZETOFIT,
+        SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
     };
 
     if !Path::new(path).exists() {
@@ -187,13 +225,17 @@ pub fn extract_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
             SHCreateItemFromParsingName(&HSTRING::from(path), None)
                 .map_err(|e| format!("셸 항목을 만들지 못했습니다: {e}"))?;
 
+        let mut flags = SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK;
+        if thumbnail_only {
+            flags |= SIIGBF_THUMBNAILONLY;
+        }
         let hbitmap = factory
             .GetImage(
                 SIZE {
                     cx: size as i32,
                     cy: size as i32,
                 },
-                SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK,
+                flags,
             )
             .map_err(|e| format!("아이콘을 뽑지 못했습니다: {e}"))?;
 
@@ -206,7 +248,7 @@ pub fn extract_png(path: &str, size: u32) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn extract_png(_path: &str, _size: u32) -> Result<Vec<u8>, String> {
+pub fn extract_png(_path: &str, _size: u32, _thumbnail_only: bool) -> Result<Vec<u8>, String> {
     Err("Windows에서만 지원합니다".into())
 }
 
@@ -311,4 +353,45 @@ fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    const SVG: &str = r##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#f00"/></svg>"##;
+
+    #[test]
+    fn mime_by_content() {
+        assert_eq!(image_mime(SVG.as_bytes()), Some("image/svg+xml"));
+        assert_eq!(image_mime(&[0, 0, 1, 0, 1, 0]), Some("image/x-icon"));
+        assert_eq!(image_mime(b"MZ\x90\x00"), None);
+        assert_eq!(image_mime(b"<html><body>hi</body></html>"), None);
+        assert_eq!(image_mime(b""), None);
+    }
+
+    /// 고른 이미지가 파일 종류 아이콘으로 바뀌지 않고 실제 그림으로 저장되는지
+    #[test]
+    fn user_icon_keeps_the_picture() {
+        let dir = std::env::temp_dir().join(format!("desk-launcher-icon-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let svg = dir.join("a.svg");
+        fs::write(&svg, SVG).unwrap();
+        let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons").join("icon.ico");
+        let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("icons").join("128x128.png");
+
+        for src in [svg, ico, png] {
+            let old = extract_png(src.to_str().unwrap(), 256, false).map(|b| b.len());
+            let name = store_user_icon(&dir.join("user"), src.to_str().unwrap()).unwrap();
+            let saved = fs::read(dir.join("user").join(name)).unwrap();
+            println!("{:?}: 예전 방식 {:?}바이트, 지금 {:?} {}바이트", src.file_name().unwrap(), old, image_mime(&saved), saved.len());
+            assert!(image_mime(&saved).is_some());
+        }
+
+        let fake = dir.join("fake.png");
+        fs::write(&fake, "그림이 아님").unwrap();
+        assert!(store_user_icon(&dir.join("user"), fake.to_str().unwrap()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -1,6 +1,7 @@
 mod icon;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -299,6 +300,16 @@ struct Placement {
     base_y: f64,
 }
 
+/// 길이 `size`인 창이 `start`에서 시작하는 `len` 구간을 벗어나지 않게 한다.
+///
+/// `f64::clamp`는 min > max면 패닉한다. 폭을 화면 전체로 쓰는 하단 바는 두 값이
+/// 같아야 하는데, 배율 1.75 · 2.25처럼 나누어떨어지지 않으면 반올림 오차로 max가
+/// 아주 조금 작아진다. 배포 빌드는 panic = "abort"라 그대로 앱이 죽는다.
+fn keep_inside(pos: f64, start: f64, len: f64, size: f64) -> f64 {
+    let max = (start + len - size).max(start);
+    pos.clamp(start, max)
+}
+
 /// 프리셋에 맞춰 창 크기와 위치를 잡는다. 단위는 모두 논리(CSS) 픽셀.
 ///
 /// 앵커 규칙은 시안을 그대로 따른다.
@@ -339,8 +350,8 @@ fn place_window(
         ),
     };
 
-    let x = (base_x + off_x).clamp(area.x, area.x + area.width - w);
-    let y = (base_y + off_y).clamp(area.y, area.y + area.height - h);
+    let x = keep_inside(base_x + off_x, area.x, area.width, w);
+    let y = keep_inside(base_y + off_y, area.y, area.height, h);
 
     // 대상 모니터의 배율로 물리 픽셀을 직접 계산한다. 논리 단위로 넘기면 Tauri가
     // 창이 "지금 있는" 모니터의 배율로 바꿔서, 배율이 다른 모니터로 옮길 때 어긋난다.
@@ -404,8 +415,24 @@ fn set_layer(window: Window, bottom: bool) -> Result<(), String> {
 // 실행 / 경로 검사
 // ---------------------------------------------------------------------------
 
-fn is_url(s: &str) -> bool {
-    s.starts_with("http://") || s.starts_with("https://")
+/// 스킴은 대소문자를 가리지 않는다. 「HTTPS://…」로 등록하면 파일로 취급돼
+/// 사라진 항목으로 보였다.
+pub(crate) fn is_url(s: &str) -> bool {
+    let starts = |p: &str| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p));
+    starts("http://") || starts("https://")
+}
+
+/// 웹 링크가 아니면 드라이브나 공유 폴더부터 시작하는 전체 경로만 받는다.
+///
+/// 셸은 `ms-settings:` 같은 프로토콜과 PATH에서 찾는 이름(`cmd`)도 실행한다.
+/// 런처에 끌어다 놓거나 골라 넣은 항목은 늘 전체 경로이므로, 그 밖의 값은
+/// 잘못 고친 주소이거나 남이 만든 설정 파일에서 온 것이다.
+fn require_full_path(path: &str) -> Result<(), String> {
+    if Path::new(path).is_absolute() {
+        Ok(())
+    } else {
+        Err("주소나 경로 형식이 올바르지 않습니다".into())
+    }
 }
 
 /// 사용자가 UAC 창에서 「아니요」를 눌렀을 때 돌려주는 값. 프런트엔드는 조용히 넘어간다.
@@ -421,6 +448,7 @@ fn launch(app: AppHandle, path: String, admin: Option<bool>) -> Result<(), Strin
             .open_url(&path, None::<&str>)
             .map_err(|e| e.to_string());
     }
+    require_full_path(&path)?;
     #[cfg(windows)]
     {
         let _ = app;
@@ -500,6 +528,7 @@ fn reveal(app: AppHandle, path: String) -> Result<(), String> {
     if is_url(&path) {
         return Err("웹 링크는 파일 위치가 없습니다".into());
     }
+    require_full_path(&path)?;
     app.opener()
         .reveal_item_in_dir(&path)
         .map_err(|e| e.to_string())
@@ -589,41 +618,6 @@ fn inspect_one(raw: &str) -> PathInfo {
 #[tauri::command(async)]
 fn inspect_paths(paths: Vec<String>) -> Vec<PathInfo> {
     paths.iter().map(|p| inspect_one(p)).collect()
-}
-
-// ---------------------------------------------------------------------------
-// 사용자 지정 아이콘 이미지
-// ---------------------------------------------------------------------------
-
-const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
-
-#[tauri::command(async)]
-fn read_image_data_url(path: String) -> Result<String, String> {
-    let p = Path::new(&path);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "bmp" => "image/bmp",
-        "ico" => "image/x-icon",
-        _ => return Err("png, jpg, gif, webp, svg, bmp, ico만 쓸 수 있습니다".into()),
-    };
-
-    let bytes = fs::read(p).map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_ICON_BYTES {
-        return Err("이미지가 너무 큽니다. 2MB 이하 파일을 골라 주세요".into());
-    }
-
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(format!("data:{};base64,{}", mime, encoded))
 }
 
 // ---------------------------------------------------------------------------
@@ -727,7 +721,9 @@ fn store_user_icon(app: AppHandle, path: String) -> Result<String, String> {
 #[tauri::command(async)]
 fn user_icon_data_url(app: AppHandle, name: String) -> Result<String, String> {
     // 경로 조작 방지 — 파일 이름만 받는다.
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
+    // `C:이름`처럼 드라이브가 붙은 값은 구분자가 없어도 폴더 밖을 가리키므로,
+    // 금지 문자를 거르는 대신 이 앱이 만드는 이름 모양만 통과시킨다.
+    if !backup::is_user_icon_name(&name) {
         return Err("잘못된 아이콘 이름입니다".into());
     }
     let file = user_icon_dir(&app)?.join(&name);
@@ -786,7 +782,12 @@ fn save_state(app: AppHandle, window: Window, data: String) -> Result<(), String
         // 저장 도중 전원이 끊겨도 기존 파일이 깨지지 않도록 임시 파일에 쓰고 교체한다.
         // 임시 파일 이름에 창 라벨을 넣어 두 창이 같은 파일을 쓰지 않게 한다.
         let tmp = path.with_file_name(format!("state.{}.tmp", window.label()));
-        fs::write(&tmp, data).map_err(|e| e.to_string())?;
+        // 교체 전에 내용을 디스크까지 내려보낸다. 안 그러면 이름만 바뀌고 내용은
+        // 아직 캐시에 있는 순간에 전원이 끊겨 빈 파일이 남을 수 있다.
+        let mut file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
         fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     }
 
@@ -1054,6 +1055,9 @@ fn read_import(app: AppHandle, path: String) -> Result<String, String> {
             }
             let Some(b64) = data.as_str() else { continue };
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                if bytes.len() > icon::MAX_USER_ICON_BYTES || icon::image_mime(&bytes).is_none() {
+                    continue;
+                }
                 // 이름이 내용의 해시라 이미 있으면 같은 파일이다.
                 let target = user_dir.join(&name);
                 if !target.exists() {
@@ -1301,6 +1305,37 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// 탐색 차단
+// ---------------------------------------------------------------------------
+
+/// 웹뷰가 머물러도 되는 주소인지. 앱 자신의 화면(개발 중에는 개발 서버)만 허용한다.
+fn is_app_url(url: &tauri::Url, dev: Option<&tauri::Url>) -> bool {
+    match url.scheme() {
+        "tauri" | "about" => true,
+        "http" | "https" => {
+            url.host_str() == Some("tauri.localhost")
+                || dev.is_some_and(|d| d.origin() == url.origin())
+        }
+        _ => false,
+    }
+}
+
+/// 링크나 파일을 창에 떨어뜨리는 식으로 웹뷰가 다른 페이지로 넘어가면, 창틀이 없어
+/// 되돌아올 방법이 없고 낯선 페이지가 런처 자리에 뜬다. 아예 넘어가지 않게 한다.
+fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|webview, url| {
+            let dev = if tauri::is_dev() {
+                webview.config().build.dev_url.clone()
+            } else {
+                None
+            };
+            is_app_url(url, dev.as_ref())
+        })
+        .build()
+}
+
+// ---------------------------------------------------------------------------
 // 진입점
 // ---------------------------------------------------------------------------
 
@@ -1317,6 +1352,20 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             summon_window(app);
         }));
+
+        // 아래 플러그인을 setup() 안에서 등록하면 안 된다. Tauri는 설정 파일에 선언된
+        // 창을 setup()보다 먼저 만들기 때문에, 화면이 빨리 뜨면 set_shortcut이 플러그인
+        // 등록 전에 불려 앱이 시작하자마자 죽는다 (배포 빌드에서 6번 중 5번 재현).
+        builder = builder
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                None,
+            ))
+            // 자동 업데이트 — GitHub Releases의 latest.json 을 봅니다.
+            // 엔드포인트와 공개 키는 tauri.conf.json 의 plugins.updater 에.
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     builder
@@ -1325,12 +1374,12 @@ pub fn run() {
         .manage(Surfaced(Mutex::new(false)))
         .manage(SaveLock(Mutex::new(())))
         .manage(IconCache::new())
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             launch,
             reveal,
             inspect_paths,
-            read_image_data_url,
             icons_for,
             clear_icon_cache,
             prune_icon_cache,
@@ -1358,20 +1407,6 @@ pub fn run() {
             quit_app,
         ])
         .setup(|app| {
-            #[cfg(desktop)]
-            {
-                app.handle()
-                    .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
-                app.handle().plugin(tauri_plugin_dialog::init())?;
-                app.handle().plugin(tauri_plugin_autostart::init(
-                    tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-                    None,
-                ))?;
-                // 자동 업데이트 — GitHub Releases의 latest.json 을 봅니다.
-                // 엔드포인트와 공개 키는 tauri.conf.json 의 plugins.updater 에.
-                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
-            }
-
             build_tray(app)?;
 
             #[cfg(windows)]
@@ -1503,5 +1538,55 @@ mod backup_tests {
         assert_eq!(counts(&v), Some((2, 4)));
         assert_eq!(user_icon_names(&v), vec!["u0123456789abcdef.png".to_string()]);
         assert_eq!(counts(&serde_json::json!({"foo": 1})), None);
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn keep_inside_never_panics() {
+        // 오른쪽 모니터(물리 x=3840, 폭 2560) 배율 1.75에서 max가 min보다 작아지던 값
+        for (x, w) in [(3840.0, 2560.0), (62.0, 2498.0), (-2560.0, 2560.0), (0.0, 1920.0)] {
+            for s in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+                let (start, len) = (x / s, w / s);
+                assert_eq!(keep_inside(start, start, len, len), start);
+                assert_eq!(keep_inside(start - 500.0, start, len, len), start);
+            }
+        }
+        assert_eq!(keep_inside(900.0, 0.0, 1000.0, 300.0), 700.0);
+    }
+
+    #[test]
+    fn urls_and_paths() {
+        assert!(is_url("HTTPS://Example.com"));
+        assert!(is_url("http://a"));
+        assert!(!is_url("httpx://a"));
+        assert!(!is_url("한글 경로"));
+        for ok in [r"C:\Windows\notepad.exe", r"\\nas\share\a.txt"] {
+            assert!(require_full_path(ok).is_ok(), "{ok}");
+        }
+        for bad in ["cmd", "ms-settings:display", "search-ms:query=a", "naver.com", r"..\a.exe", "C:a.exe", ""] {
+            assert!(require_full_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn navigation() {
+        let u = |s: &str| tauri::Url::parse(s).unwrap();
+        let dev = u("http://localhost:1420");
+        assert!(is_app_url(&u("http://tauri.localhost/index.html"), None));
+        assert!(is_app_url(&u("http://localhost:1420/src/main.js"), Some(&dev)));
+        assert!(!is_app_url(&u("http://localhost:1420/"), None));
+        assert!(!is_app_url(&u("https://tauri.localhost.example.com/"), None));
+        assert!(!is_app_url(&u("https://example.com/"), Some(&dev)));
+        assert!(!is_app_url(&u("file:///C:/a.html"), None));
+    }
+
+    #[test]
+    fn user_icon_name_rejects_drive_prefix() {
+        assert!(!backup::is_user_icon_name("C:state.json"));
+        assert!(!backup::is_user_icon_name("u0123456789abcdef.png:s"));
     }
 }

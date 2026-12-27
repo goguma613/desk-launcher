@@ -125,7 +125,7 @@ watch(
 </script>
 
 <template>
-  <div ref="strip" class="tabs" @wheel="onWheel">
+  <div ref="strip" class="tabs" role="tablist" @wheel="onWheel">
     <template v-for="tab in tabs" :key="tab.id">
       <span
         v-if="tab.id === renamingId"
@@ -151,6 +151,8 @@ watch(
         class="tab"
         :class="{ on: tab.id === activeId, drop: tab.id === dropTarget }"
         :data-tab-id="tab.id"
+        role="tab"
+        :aria-selected="tab.id === activeId"
         title="더블클릭: 이름 바꾸기 · 우클릭: 메뉴 · 휠: 옆 탭으로"
         @click="select(tab.id)"
         @dblclick="emit('rename-start', tab.id)"
